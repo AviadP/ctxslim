@@ -75,6 +75,14 @@ def test_mcp_content_blocks(big_json):
     assert "slim get " in blocks[0]["text"]
 
 
+def test_agent_type_tagged_in_store_source(noisy_log):
+    payload = _bash_payload(noisy_log)
+    payload["agent_type"] = "Explore"
+    assert process(payload) is not None
+    (entry,) = store.list_entries()
+    assert entry["source"].startswith("[Explore] Bash: cat big.log")
+
+
 def test_stderr_also_compressed(noisy_log):
     result = process(_bash_payload("ok\n", stderr=noisy_log))
     updated = result["hookSpecificOutput"]["updatedToolOutput"]

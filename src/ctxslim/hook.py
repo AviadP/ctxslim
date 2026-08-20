@@ -156,12 +156,14 @@ def _try_diff_rewrite(
 
 def _source(payload: dict) -> str:
     name = payload.get("tool_name", "?")
+    agent_type = payload.get("agent_type")
+    prefix = f"[{agent_type}] " if agent_type else ""
     tool_input = payload.get("tool_input")
     if isinstance(tool_input, dict):
         command = tool_input.get("command")
         if isinstance(command, str):
-            return f"{name}: {command[:100]}"
-    return str(name)
+            return f"{prefix}{name}: {command[:100]}"
+    return f"{prefix}{name}"
 
 
 def _input_key(payload: dict) -> str:
