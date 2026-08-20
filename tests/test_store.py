@@ -12,6 +12,32 @@ def test_save_load_roundtrip_byte_identical():
     assert store.load(sid) == original
 
 
+def test_ids_are_content_hashes():
+    # Deterministic ids: identical content always maps to the same id, so
+    # repeated outputs produce byte-identical digests (prompt-cache friendly)
+    # and are stored once.
+    a = store.save("same payload", source="one", strategy="text")
+    b = store.save("same payload", source="two", strategy="text")
+    assert a == b
+    assert store.content_id("same payload") == a
+    assert len(list(store.store_dir().glob("*.txt"))) == 1
+
+
+def test_find_session_entry_and_previous():
+    a = store.save("v1 " * 600, source="cmd", strategy="raw",
+                   session="s1", input_key="k1", digested=False)
+    assert store.find_session_entry(a, "s1")["id"] == a
+    assert store.find_session_entry(a, "other") is None
+    assert store.find_session_entry(a, "") is None
+
+    b = store.save("v2 " * 600, source="cmd", strategy="raw",
+                   session="s1", input_key="k1")
+    prev = store.find_previous("s1", "k1", exclude_sid=b)
+    assert prev is not None and prev["id"] == a
+    assert store.find_previous("s1", "k2", exclude_sid=b) is None
+    assert store.find_previous("", "k1", exclude_sid=b) is None
+
+
 def test_invalid_id_rejected():
     with pytest.raises(ValueError):
         store.load("../../etc/passwd")

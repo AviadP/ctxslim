@@ -3,10 +3,10 @@
 Safe, deterministic, **reversible** context compression for Claude Code tool outputs.
 
 When a Bash command or MCP tool returns a huge dump (logs, JSON, file listings), a
-PostToolUse hook replaces it in-context with a compact digest — repeated lines
-collapsed with counts, long JSON arrays sampled with a schema summary, errors and
-tracebacks always kept verbatim — plus a footer telling Claude (and you) how to
-retrieve the full original from a local store.
+PostToolUse hook replaces it in-context with a compact digest — uniform JSON arrays
+rendered as tables, repeated log lines summarized with counts, errors and tracebacks
+always kept verbatim, reruns of the same command reduced to a diff — plus a footer
+telling Claude (and you) how to retrieve the full original from a local store.
 
 Inspired by [Headroom](https://github.com/chopratejas/headroom), minus everything
 heavy or risky: no ML models, no network access ever, no proxy in your request path.
@@ -19,8 +19,18 @@ Python stdlib only — zero dependencies.
 - **Fail-open** — any error in the hook → exit 0 with no output → Claude Code uses
   the untouched original. The hook can never break a session.
 - **Threshold-gated** — output under 4,000 chars (or where compression saves <20%)
-  passes through byte-identical.
-- **Error-preserving** — lines matching error/warn/traceback patterns are never elided.
+  passes through byte-identical. (Outputs over 1,500 chars are still stored, so a
+  later rerun of the same command can be reduced to a diff — see below.)
+- **Error-preserving** — lines matching error/warn/traceback patterns are kept
+  verbatim, including their indented continuation (stack frames), bounded per
+  repeating pattern rather than dropped.
+- **Deterministic & cache-friendly** — store ids are content hashes, digests contain
+  no timestamps or randomness: identical tool output always produces a byte-identical
+  digest. Stable bytes keep Anthropic prompt-cache prefixes reusable across retries
+  and sessions — savings on top of the token cuts, still with zero network access.
+- **Session-scoped dedup** — repeat references and diffs are only ever emitted
+  against output that already appeared *in the same session*, so the model has
+  always seen what a reference points to.
 - **No self-interference** — output of `slim` retrieval commands is never re-compressed.
 
 ## Install
@@ -79,8 +89,7 @@ slim clean                    # purge expired entries (also runs opportunistical
 Example digest footer appended to every compressed output:
 
 ```
-[ctxslim: 154,670 → 649 chars (100% smaller). Full output: slim get 11b47079 |
- search: slim grep 11b47079 <pattern> | range: slim lines 11b47079 <start>-<end>]
+[ctxslim: 154,670→649 chars; full: slim get 11b47079 | slim grep 11b47079 <regex> | slim lines 11b47079 A-B]
 ```
 
 ## Configuration (env vars)
@@ -93,11 +102,35 @@ Example digest footer appended to every compressed output:
 
 ## Compression strategies
 
+Applied in order; the first that fits wins. All rewrites are representation-level:
+the same information in fewer tokens, never silent information loss.
+
 | Input | Strategy | What happens |
 |---|---|---|
-| Valid JSON | `json` | arrays > 8 items keep first 5 + last 2 + `"… N more items, keys: […]"`; strings > 400 chars clipped; structure intact |
-| Many short lines | `log` | consecutive similar lines (digits normalized) collapsed to `[… ×N similar lines collapsed …]`; error/warn/traceback lines always kept; head 40 + tail 20 window |
-| Everything else | `text` | head 60 + tail 20 lines (or char-based for minified blobs) with `[… N lines omitted …]` |
+| Byte-identical repeat of output already seen this session | `dup` | replaced by a one-line reference (`… identical to an earlier result — slim get <id>`) |
+| Near-identical rerun of the same command this session | `diff` | replaced by a unified diff vs the previous output — usually exactly the question a rerun asks. Only used when the diff is much smaller than the digest it replaces |
+| Valid JSON | `json` | compact separators (pretty-print costs tokens for zero information); arrays ≥12 uniform flat objects become TSV-style tables — keys stated once, first 8 + last 3 rows (tables are only used when the cells hold real values, never `{N keys}` placeholders); irregular arrays sampled 5+2 with a schema marker; sha256/hex digests and base64 blobs clipped to a recognizable prefix + length |
+| Many short lines | `log` | pattern-frequency digest: head/tail window + every error/warning (with stack-frame continuation, bounded per pattern) in order, then the top repeating patterns with counts (`×3215  … heartbeat ok seq=0`). Non-repetitive line output (commit lists etc.) falls back to a plain head-40/tail-15 window |
+| Everything else | `text` | head 60 + tail 20 lines with `[… N lines omitted …]`; structureless blobs (minified bundles, encoded dumps) get a tight char budget instead |
+
+## Token efficiency
+
+`bench/` contains a deterministic, stdlib-only benchmark: 13 realistic tool
+outputs (API JSON, kubectl, pytest, npm, access/app logs, file listings,
+minified JS, base64 payloads, git log, CSV, docker build) plus 3 session
+scenarios (test rerun, kubectl poll, identical rerun), measured with a local
+BPE-approximating token estimator. No network involved.
+
+```bash
+python3 bench/run.py --compare bench/baseline.json
+```
+
+Against the v0.1 baseline (`bench/baseline.json`), the current digests inject
+**50.7% fewer tokens** (23.5k vs 47.6k) at equal-or-better fidelity — every
+sample is at-or-below its baseline cost, and digests now carry pattern counts,
+more table rows, and rerun diffs the old format didn't have. Biggest wins:
+repeated invocations (−53% to −74%), hex/base64-heavy JSON (−29% to −72%),
+and log-like output with repeating structure (−25% to −79%).
 
 ## Non-goals (v1)
 

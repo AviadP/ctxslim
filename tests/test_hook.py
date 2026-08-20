@@ -10,12 +10,20 @@ from ctxslim.hook import process
 SRC = Path(__file__).resolve().parent.parent / "src"
 
 
-def _bash_payload(stdout: str, command: str = "cat big.log") -> dict:
-    return {
+def _bash_payload(
+    stdout: str,
+    command: str = "cat big.log",
+    session: str = "",
+    stderr: str = "",
+) -> dict:
+    payload = {
         "tool_name": "Bash",
         "tool_input": {"command": command},
-        "tool_response": {"stdout": stdout, "stderr": ""},
+        "tool_response": {"stdout": stdout, "stderr": stderr},
     }
+    if session:
+        payload["session_id"] = session
+    return payload
 
 
 def test_bash_stdout_compressed(noisy_log):
@@ -65,6 +73,70 @@ def test_mcp_content_blocks(big_json):
     blocks = result["hookSpecificOutput"]["updatedToolOutput"]
     assert isinstance(blocks, list) and blocks[0]["type"] == "text"
     assert "slim get " in blocks[0]["text"]
+
+
+def test_stderr_also_compressed(noisy_log):
+    result = process(_bash_payload("ok\n", stderr=noisy_log))
+    updated = result["hookSpecificOutput"]["updatedToolOutput"]
+    assert updated["stdout"] == "ok\n"
+    assert "slim get " in updated["stderr"]
+
+
+def test_identical_rerun_becomes_reference(noisy_log):
+    first = process(_bash_payload(noisy_log, session="sess-1"))
+    assert "slim get " in first["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
+    second = process(_bash_payload(noisy_log, session="sess-1"))
+    ref = second["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
+    assert "identical" in ref
+    assert "slim get " in ref
+    assert len(ref) < 200
+    # the referenced id resolves to the full original
+    sid = ref.split("slim get ")[1][:8]
+    assert store.load(sid) == noisy_log
+
+
+def test_identical_output_other_session_not_referenced(noisy_log):
+    process(_bash_payload(noisy_log, session="sess-1"))
+    other = process(_bash_payload(noisy_log, session="sess-2"))
+    out = other["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
+    # a different session never saw this content: full digest, not a ref
+    assert "identical" not in out
+
+
+def test_near_duplicate_rerun_becomes_diff():
+    base = "\n".join(f"[gc] pause {i}ms heap 100MB survivors 3" for i in range(200))
+    changed = base.replace("pause 150ms", "pause 9999ms") + "\nOutOfMemoryError: heap"
+    r1 = process(_bash_payload(base, command="java -verbose:gc", session="s"))
+    assert r1 is not None
+    r2 = process(_bash_payload(changed, command="java -verbose:gc", session="s"))
+    out = r2["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
+    assert "changes vs previous" in out
+    assert "+OutOfMemoryError: heap" in out
+    assert "slim get " in out
+    # the full new output is still retrievable
+    sid = out.split("slim get ")[2][:8] if out.count("slim get ") > 1 else None
+    assert sid and store.load(sid) == changed
+
+
+def test_diff_base_requires_same_invocation(noisy_log, generic_dump):
+    process(_bash_payload(noisy_log, command="cmd-a", session="s"))
+    r = process(_bash_payload(generic_dump, command="cmd-b", session="s"))
+    out = r["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
+    assert "changes vs previous" not in out
+
+
+def test_passthrough_still_stored_as_diff_base():
+    # An output too small/incompressible to digest is silently stored, so a
+    # later rerun of the same command can be replaced by a small diff.
+    lines = [f"check {i}: service healthy, latency nominal, queue empty" for i in range(40)]
+    v1 = "\n".join(lines)
+    v2 = "\n".join(lines[:39] + ["check 39: service DEGRADED, failing over"])
+    assert process(_bash_payload(v1, command="status", session="s")) is None
+    r2 = process(_bash_payload(v2, command="status", session="s"))
+    assert r2 is not None
+    out = r2["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
+    assert "changes vs previous" in out
+    assert "DEGRADED" in out
 
 
 def test_unknown_shapes_ignored():

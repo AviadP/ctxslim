@@ -36,11 +36,10 @@ def compress(text: str) -> Compressed | None:
 
 
 def footer(comp: Compressed, store_id: str) -> str:
-    pct = 100 - round(100 * len(comp.body) / comp.original_chars)
     return (
-        f"[ctxslim: {comp.original_chars:,} → {len(comp.body):,} chars ({pct}% smaller). "
-        f"Full output: slim get {store_id} | search: slim grep {store_id} <pattern> | "
-        f"range: slim lines {store_id} <start>-<end>]"
+        f"[ctxslim: {comp.original_chars:,}→{len(comp.body):,} chars; full: "
+        f"slim get {store_id} | slim grep {store_id} <regex> | "
+        f"slim lines {store_id} A-B]"
     )
 
 
