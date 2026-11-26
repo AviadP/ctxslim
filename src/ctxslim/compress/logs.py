@@ -1,127 +1,148 @@
-"""Log compression: pattern-frequency digest.
+"""Logs and other repetitive command output: pattern-frequency digest.
 
 Lines are normalized into templates (digit runs and long hex runs
-wildcarded). When the output is dominated by repeating patterns, the digest
-keeps a small chronological skeleton — head window, error/warning lines with
-their indented continuation (traceback frames), tail window — and appends a
-frequency block: the top patterns by count, each shown as its first verbatim
-occurrence. Counts make the digest carry strictly more signal than a blind
-window at a fraction of the tokens.
+wildcarded). The digest keeps a chronological skeleton — head window, every
+error/warning with its indented continuation (traceback frames), tail window —
+and appends the top repeating patterns with counts. Counts make it carry more
+signal than a blind window at a fraction of the tokens.
 
-When lines don't repeat (commit lists, unique records), a plain head/tail
-window is used instead — a frequency table of singletons would say nothing.
+This strategy is only used for output that actually is a log (timestamps or
+level tokens) or actually repeats; file contents, diffs and search results
+have their own strategies, and non-repetitive output gets a plain window.
 """
 
 import re
 from collections import Counter
 
-IMPORTANT = re.compile(
-    r"(?i:\b(?:error|fatal|panic|critical|severe|exception|traceback|"
-    r"fail(?:ed|ure)?|denied|refused|unauthorized|segfault|abort(?:ed)?|"
-    r"timed\s+out|warn(?:ing)?)\b)"
-    r"|[A-Za-z]+(?:Error|Exception)\b"
-    r"|HTTP/[\d.]+\"\s*5\d\d\b"
-)
+from .common import IMPORTANT, clip
+from .text import _template, render_kept, select_important
 
 HEAD_LINES = 10
-TAIL_LINES = 8
-WINDOW_HEAD = 40  # plain-window mode (non-repetitive content)
-WINDOW_TAIL = 15
-IMPORTANT_PER_TEMPLATE = 4
-MAX_IMPORTANT = 60
-CONTEXT_AFTER_IMPORTANT = 6  # indented continuation lines (traceback frames)
-TOP_PATTERNS = 24
-MIN_PATTERN_COVERAGE = 0.3  # repeating lines needed to prefer frequency mode
-MAX_LINE_CHARS = 500
+TAIL_LINES = 15  # summaries live at the end
+MIN_PATTERN_COVERAGE = 0.5
+MIN_PATTERN_LINE = 8  # shorter lines (blank, "}", "+") are not patterns
+PATTERN_MIN_COUNT = 3
+HEAVY_PATTERN = 10
 
-_HEX = re.compile(r"0x[0-9a-fA-F]+|[0-9a-fA-F]{8,}")
-_NUM = re.compile(r"\d+")
-
-
-def looks_log_like(text: str) -> bool:
-    lines = text.splitlines()
-    if len(lines) < 50:
-        return False
-    return len(text) / len(lines) < 300
+_TS = re.compile(
+    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}"       # 2026-08-19 09:14 / ISO
+    r"|\b\d{2}:\d{2}:\d{2}\b"                 # 09:14:02
+    r"|\b[A-Z][a-z]{2} +\d{1,2} \d{2}:\d{2}"  # syslog: Aug 19 09:14
+    r"|\[\d{2}/[A-Z][a-z]{2}/\d{4}"           # access log: [19/Aug/2026
+)
+_LEVEL = re.compile(
+    r"\b(?:TRACE|DEBUG|INFO|NOTICE|WARN(?:ING)?|ERROR|FATAL|CRITICAL)\b|\blevel=\w+"
+)
 
 
-def _normalize(line: str) -> str:
-    return _NUM.sub("#", _HEX.sub("#x", line))
+def log_evidence(lines: list[str]) -> float:
+    """Share of lines carrying a timestamp or a level token."""
+    content = [ln for ln in lines if ln.strip()]
+    if not content:
+        return 0.0
+    sample = content[:: max(1, len(content) // 200)]
+    return sum(1 for ln in sample if _TS.search(ln[:80]) or _LEVEL.search(ln[:120])) / len(sample)
 
 
-def compress_logs(text: str) -> str:
-    lines = text.splitlines()
-    n = len(lines)
-    templates = [_normalize(line) for line in lines]
-    counts = Counter(templates)
+def _patterns(lines: list[str]):
+    templates = [_template(ln) for ln in lines]
+    counts = Counter(t for t, ln in zip(templates, lines) if len(ln.strip()) >= MIN_PATTERN_LINE)
+    return templates, counts
 
-    repeating = sum(c for c in counts.values() if c >= 2)
-    frequency_mode = repeating / n >= MIN_PATTERN_COVERAGE
-    head = HEAD_LINES if frequency_mode else WINDOW_HEAD
-    tail = TAIL_LINES if frequency_mode else WINDOW_TAIL
-    window = set(range(min(head, n))) | set(range(max(0, n - tail), n))
 
-    keep: list[int] = []
-    important_shown: Counter = Counter()
-    important_total = 0
-    context_left = 0
-    for i, line in enumerate(lines):
-        tpl = templates[i]
-        important = bool(IMPORTANT.search(line))
-        if i in window:
-            keep.append(i)
-        elif important:
-            if (
-                important_shown[tpl] < IMPORTANT_PER_TEMPLATE
-                and important_total < MAX_IMPORTANT
-            ):
-                keep.append(i)
-        elif context_left and line[:1] in (" ", "\t"):
-            keep.append(i)
-            context_left -= 1
-        else:
-            context_left = 0
-            continue
-        if important:
-            important_shown[tpl] += 1
-            important_total += 1
-            context_left = CONTEXT_AFTER_IMPORTANT
+def repetition(lines: list[str]) -> float:
+    """Share of substantive lines that belong to a repeating pattern."""
+    _, counts = _patterns(lines)
+    total = sum(counts.values())
+    if total < 30:
+        return 0.0
+    return sum(c for c in counts.values() if c >= PATTERN_MIN_COUNT) / total
 
-    out: list[str] = []
-    prev = -1
-    for i in keep:
-        if i != prev + 1:
-            out.append(f"[… {i - prev - 1} lines omitted …]")
-        out.append(_clip(lines[i]))
-        prev = i
 
-    if frequency_mode:
-        out.append("")
-        out.extend(_frequency_block(lines, templates, counts))
+def collapse_exact(lines: list[str]) -> str:
+    """Lossless: runs of byte-identical lines become one line + a count."""
+    out = []
+    i = 0
+    while i < len(lines):
+        j = i + 1
+        while j < len(lines) and lines[j] == lines[i]:
+            j += 1
+        out.append(lines[i])
+        if j - i > 1:
+            out.append(f"[×{j - i} identical lines: {i + 1}–{j}]")
+        i = j
     return "\n".join(out)
 
 
-def _frequency_block(lines: list[str], templates: list[str], counts: Counter) -> list[str]:
+def compress_logs(lines: list[str], budget: int) -> str:
+    n = len(lines)
+    templates, counts = _patterns(lines)
     first_at: dict[str, int] = {}
     for i, tpl in enumerate(templates):
-        if tpl not in first_at:
-            first_at[tpl] = i
-    repeated = [(tpl, c) for tpl, c in counts.items() if c >= 2]
-    repeated.sort(key=lambda tc: (-tc[1], first_at[tc[0]]))
+        first_at.setdefault(tpl, i)
+    repeated = sorted(
+        ((tpl, c) for tpl, c in counts.items() if c >= 2),
+        key=lambda tc: (-tc[1], first_at[tc[0]]),
+    )
     covered = sum(c for _, c in repeated)
-    block = [
-        f"[{len(lines)} lines, {len(repeated)} repeating patterns "
-        f"({covered} lines); top patterns, first occurrence each:]"
-    ]
-    for tpl, count in repeated[:TOP_PATTERNS]:
-        block.append(f"×{count}\t{_clip(lines[first_at[tpl]])}")
-    if len(repeated) > TOP_PATTERNS:
-        rest = sum(c for _, c in repeated[TOP_PATTERNS:])
-        block.append(f"[… {len(repeated) - TOP_PATTERNS} more patterns ({rest} lines) …]")
-    return block
+    # One-off lines in a repetitive log are the informative ones (a stage
+    # starting, a summary, a config echo): keep them like error lines.
+    singletons = [i for i, tpl in enumerate(templates) if counts.get(tpl, 0) == 1]
+    body = ""
+    for head, tail, cap, rare_cap, top, limit in (
+        (10, 15, 60, 40, 24, 240), (8, 12, 36, 26, 18, 200), (6, 9, 20, 14, 12, 160),
+        (4, 6, 10, 8, 8, 140), (3, 4, 5, 4, 5, 120), (2, 2, 2, 2, 3, 100),
+    ):
+        window = _distinct_window(templates, counts, n, head, tail)
+        extra, _ = select_important(lines, window, cap)
+        singles = [i for i in singletons if i not in window]
+        if len(singles) > rare_cap:
+            lead = rare_cap * 3 // 4
+            singles = singles[:lead] + singles[len(singles) - (rare_cap - lead):]
+        keep = sorted(window | set(extra) | set(singles))
+        hidden = {i for i in _all_important(lines) if i not in set(keep)}
+        out = render_kept(lines, keep, limit, hidden)
+        out.append("")
+        out.append(f"[{n} lines; {len(repeated)} repeating pattern{'s' * (len(repeated) != 1)} "
+                   f"cover {covered}; top by count, first occurrence shown:]")
+        out.extend(f"×{c}\t{clip(lines[first_at[tpl]], limit)}" for tpl, c in repeated[:top])
+        if len(repeated) > top:
+            rest = sum(c for _, c in repeated[top:])
+            out.append(f"[… {len(repeated) - top} more patterns ({rest} lines) …]")
+        body = "\n".join(out)
+        if len(body) <= budget:
+            break
+    return body
 
 
-def _clip(line: str) -> str:
-    if len(line) > MAX_LINE_CHARS:
-        return line[:MAX_LINE_CHARS] + f"… [{len(line) - MAX_LINE_CHARS} more chars]"
-    return line
+def _distinct_window(templates: list[str], counts: Counter, n: int,
+                     head: int = HEAD_LINES, tail: int = TAIL_LINES) -> set[int]:
+    """Head/tail window that does not spend itself on one heavy pattern: a
+    line whose pattern repeats many times is shown at most a few times here —
+    the pattern block carries its count."""
+    window: set[int] = set()
+    seen: Counter = Counter()
+    for i in range(min(head, n)):
+        tpl = templates[i]
+        seen[tpl] += 1
+        if counts.get(tpl, 0) < HEAVY_PATTERN or seen[tpl] <= 3:
+            window.add(i)
+    seen.clear()
+    for i in range(n - 1, max(-1, n - tail - 1), -1):
+        tpl = templates[i]
+        seen[tpl] += 1
+        if counts.get(tpl, 0) < HEAVY_PATTERN or seen[tpl] <= 2:
+            window.add(i)
+    return window
+
+
+_important_cache: dict = {}
+
+
+def _all_important(lines: list[str]) -> list[int]:
+    hit = _important_cache.get("k")
+    if hit is not None and hit[0] is lines:
+        return hit[1]
+    found = [i for i, ln in enumerate(lines) if IMPORTANT.search(ln)]
+    _important_cache["k"] = (lines, found)
+    return found

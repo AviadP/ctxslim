@@ -1,0 +1,170 @@
+{
+ "pretty_api_json": {
+  "original_tokens": 15920,
+  "injected_tokens": 661,
+  "probes_hit": 17,
+  "probes_total": 17
+ },
+ "compact_api_json": {
+  "original_tokens": 16959,
+  "injected_tokens": 450,
+  "probes_hit": 11,
+  "probes_total": 11
+ },
+ "kubectl_pods_json": {
+  "original_tokens": 11043,
+  "injected_tokens": 3637,
+  "probes_hit": 9,
+  "probes_total": 9
+ },
+ "npm_install_log": {
+  "original_tokens": 7652,
+  "injected_tokens": 1041,
+  "probes_hit": 7,
+  "probes_total": 8
+ },
+ "pytest_output": {
+  "original_tokens": 1249,
+  "injected_tokens": 1249,
+  "probes_hit": 7,
+  "probes_total": 7
+ },
+ "access_log": {
+  "original_tokens": 13132,
+  "injected_tokens": 1501,
+  "probes_hit": 11,
+  "probes_total": 11
+ },
+ "app_log": {
+  "original_tokens": 11204,
+  "injected_tokens": 680,
+  "probes_hit": 8,
+  "probes_total": 8
+ },
+ "file_listing": {
+  "original_tokens": 8189,
+  "injected_tokens": 1128,
+  "probes_hit": 4,
+  "probes_total": 12
+ },
+ "minified_js": {
+  "original_tokens": 14007,
+  "injected_tokens": 564,
+  "probes_hit": 2,
+  "probes_total": 2
+ },
+ "base64_json": {
+  "original_tokens": 26904,
+  "injected_tokens": 356,
+  "probes_hit": 10,
+  "probes_total": 10
+ },
+ "git_log_output": {
+  "original_tokens": 6807,
+  "injected_tokens": 946,
+  "probes_hit": 2,
+  "probes_total": 2
+ },
+ "csv_export": {
+  "original_tokens": 11674,
+  "injected_tokens": 1418,
+  "probes_hit": 13,
+  "probes_total": 13
+ },
+ "docker_build": {
+  "original_tokens": 4020,
+  "injected_tokens": 455,
+  "probes_hit": 4,
+  "probes_total": 7
+ },
+ "source_code": {
+  "original_tokens": 9285,
+  "injected_tokens": 6729,
+  "probes_hit": 4,
+  "probes_total": 26
+ },
+ "git_diff": {
+  "original_tokens": 9347,
+  "injected_tokens": 420,
+  "probes_hit": 3,
+  "probes_total": 19
+ },
+ "grep_output": {
+  "original_tokens": 10501,
+  "injected_tokens": 1195,
+  "probes_hit": 17,
+  "probes_total": 43
+ },
+ "lint_output": {
+  "original_tokens": 7984,
+  "injected_tokens": 1246,
+  "probes_hit": 21,
+  "probes_total": 39
+ },
+ "compiler_errors": {
+  "original_tokens": 8209,
+  "injected_tokens": 3305,
+  "probes_hit": 22,
+  "probes_total": 39
+ },
+ "markdown_doc": {
+  "original_tokens": 4652,
+  "injected_tokens": 340,
+  "probes_hit": 5,
+  "probes_total": 19
+ },
+ "ndjson_logs": {
+  "original_tokens": 12114,
+  "injected_tokens": 2270,
+  "probes_hit": 14,
+  "probes_total": 14
+ },
+ "ansi_progress": {
+  "original_tokens": 10783,
+  "injected_tokens": 1831,
+  "probes_hit": 8,
+  "probes_total": 8
+ },
+ "midsize_json": {
+  "original_tokens": 3464,
+  "injected_tokens": 282,
+  "probes_hit": 56,
+  "probes_total": 61
+ },
+ "paths_midsize": {
+  "original_tokens": 3723,
+  "injected_tokens": 683,
+  "probes_hit": 7,
+  "probes_total": 39
+ },
+ "oversize:oversize_app_log": {
+  "original_tokens": 813,
+  "injected_tokens": 540,
+  "probes_hit": 0,
+  "probes_total": 0
+ },
+ "oversize:oversize_json": {
+  "original_tokens": 854,
+  "injected_tokens": 630,
+  "probes_hit": 0,
+  "probes_total": 0
+ },
+ "scenario:pytest_rerun": {
+  "original_tokens": 3289,
+  "injected_tokens": 2723,
+  "probes_hit": 7,
+  "probes_total": 7
+ },
+ "scenario:kubectl_poll": {
+  "original_tokens": 33133,
+  "injected_tokens": 4000,
+  "probes_hit": 3,
+  "probes_total": 4
+ },
+ "scenario:identical_rerun": {
+  "original_tokens": 16378,
+  "injected_tokens": 1168,
+  "probes_hit": 4,
+  "probes_total": 12
+ }
+}

@@ -13,6 +13,7 @@ agent workloads.
 import base64
 import json
 import random
+import zlib
 
 FIRST = ["alice", "bob", "carol", "dave", "erin", "frank", "grace", "heidi",
          "ivan", "judy", "mallory", "niaj", "olivia", "peggy", "rupert", "sybil"]
@@ -24,11 +25,11 @@ ENDPOINTS = ["/api/v1/users", "/api/v1/orders", "/health", "/metrics",
              "/api/v1/items", "/login", "/static/app.js", "/api/v1/search"]
 
 
-def pretty_api_json() -> str:
+def pretty_api_json(n: int = 120) -> str:
     """`curl … | jq .` style: pretty-printed uniform user records."""
     rng = random.Random(101)
     users = []
-    for i in range(400):
+    for i in range(n):
         first, last = rng.choice(FIRST), rng.choice(LAST)
         users.append({
             "id": 10000 + i,
@@ -42,15 +43,15 @@ def pretty_api_json() -> str:
             "login_count": rng.randint(0, 5000),
             "org_id": rng.randint(1, 40),
         })
-    doc = {"total": 400, "page": 1, "per_page": 400, "users": users}
+    doc = {"total": n, "page": 1, "per_page": n, "users": users}
     return json.dumps(doc, indent=2)
 
 
-def compact_api_json() -> str:
+def compact_api_json(n: int = 250) -> str:
     """Single-line compact JSON as APIs return it: event stream page."""
     rng = random.Random(202)
     events = []
-    for i in range(700):
+    for i in range(n):
         events.append({
             "event_id": f"evt_{rng.getrandbits(48):012x}",
             "type": rng.choice(["push", "pull_request", "issue_comment", "release"]),
@@ -62,11 +63,11 @@ def compact_api_json() -> str:
     return json.dumps({"events": events, "next_cursor": "eyJvZmZzZXQiOjcwMH0"})
 
 
-def kubectl_pods_json(seed: int = 303, phase_flip: int = -1) -> str:
+def kubectl_pods_json(seed: int = 303, phase_flip: int = -1, n: int = 14) -> str:
     """`kubectl get pods -o json`: deep nesting, hex image digests, noise."""
     rng = random.Random(seed)
     items = []
-    for i in range(40):
+    for i in range(n):
         name = f"{rng.choice(['api', 'worker', 'cache', 'ingest'])}-{rng.getrandbits(40):010x}-{rng.getrandbits(20):05x}"[:40]
         phase = "Running" if i != phase_flip else "CrashLoopBackOff"
         items.append({
@@ -111,7 +112,7 @@ def kubectl_pods_json(seed: int = 303, phase_flip: int = -1) -> str:
     return json.dumps({"apiVersion": "v1", "kind": "List", "items": items}, indent=2)
 
 
-def npm_install_log() -> str:
+def npm_install_log(n: int = 300) -> str:
     rng = random.Random(404)
     lines = []
     deprecated = [
@@ -123,7 +124,7 @@ def npm_install_log() -> str:
     ]
     for pkg, why in deprecated:
         lines.append(f"npm warn deprecated {pkg}: {why}")
-    for i in range(900):
+    for i in range(n):
         scope = rng.choice(["", "@babel/", "@types/", "@eslint/"])
         pkg = rng.choice(["core", "helpers", "runtime", "parser", "traverse", "node",
                           "react", "estree", "utils", "visitor-keys", "scope-manager"])
@@ -183,7 +184,7 @@ def pytest_output(seed: int = 505, fixed: bool = False) -> str:
         # A given failing test fails the same way on a rerun: assertion values
         # and line numbers are stable (keyed to the test), while captured
         # output ids and timings vary per run.
-        per_test = random.Random(hash(test) & 0xFFFF)
+        per_test = random.Random(zlib.crc32(test.encode()))
         ms = per_test.randint(100, 999)
         lines += [
             f"_________________________________ {test} _________________________________",
@@ -210,10 +211,10 @@ def pytest_output(seed: int = 505, fixed: bool = False) -> str:
     return "\n".join(lines)
 
 
-def access_log() -> str:
+def access_log(n: int = 240) -> str:
     rng = random.Random(606)
     lines = []
-    for i in range(3500):
+    for i in range(n):
         ip = f"{rng.randint(1, 250)}.{rng.randint(0, 255)}.{rng.randint(0, 255)}.{rng.randint(1, 254)}"
         ep = rng.choice(ENDPOINTS)
         status = 500 if rng.random() < 0.01 else rng.choice([200, 200, 200, 200, 301, 404])
@@ -226,13 +227,13 @@ def access_log() -> str:
     return "\n".join(lines)
 
 
-def app_log() -> str:
+def app_log(n: int = 500) -> str:
     rng = random.Random(707)
     lines = ["2026-08-19 09:14:02 INFO starting ingest batch 4411"]
-    errors_at = {800, 2400, 2401, 3900}
-    for i in range(4500):
+    errors_at = {n * 8 // 45, n * 24 // 45, n * 24 // 45 + 1, n * 39 // 45}
+    for i in range(n):
         if i in errors_at:
-            if i == 2401:
+            if i == n * 24 // 45 + 1:
                 lines += [
                     "2026-08-19 09:31:07 ERROR Traceback (most recent call last):",
                     '  File "/app/ingest/worker.py", line 214, in flush',
@@ -249,33 +250,33 @@ def app_log() -> str:
     return "\n".join(lines)
 
 
-def file_listing() -> str:
+def file_listing(per: int = 11) -> str:
     rng = random.Random(808)
     pkgs = ["lodash", "react-dom", "webpack", "babel-core", "eslint", "jest",
             "typescript", "vite", "postcss", "tailwind"]
     lines = []
     for pkg in pkgs:
         for sub in ["lib", "dist", "src", "es"]:
-            for i in range(70):
+            for i in range(per):
                 name = rng.choice(["index", "utils", "helpers", "main", "core", "types", "config"])
                 ext = rng.choice([".js", ".js", ".d.ts", ".js.map", ".json"])
                 lines.append(f"./node_modules/{pkg}/{sub}/{name}-{rng.getrandbits(16):04x}{ext}")
     return "\n".join(sorted(lines))
 
 
-def minified_js() -> str:
+def minified_js(n: int = 500) -> str:
     rng = random.Random(909)
     parts = []
-    for i in range(2500):
+    for i in range(n):
         f = f"function {chr(97 + i % 26)}{i}(e,t,n){{return e[{rng.randint(0, 9)}]?t.call(this,n):void 0}}"
         parts.append(f)
     return "!function(){" + ";".join(parts) + "}();"
 
 
-def base64_json() -> str:
+def base64_json(k: int = 4) -> str:
     rng = random.Random(111)
     docs = []
-    for i in range(6):
+    for i in range(k):
         blob = base64.b64encode(rng.randbytes(9000)).decode()
         docs.append({
             "attachment_id": f"att_{i:04d}",
@@ -287,21 +288,21 @@ def base64_json() -> str:
     return json.dumps({"message_id": "msg_8842", "attachments": docs})
 
 
-def git_log_output() -> str:
+def git_log_output(n: int = 420) -> str:
     rng = random.Random(121)
     verbs = ["fix", "add", "refactor", "bump", "remove", "update", "test", "docs"]
     areas = ["auth", "ci", "api", "deps", "ui", "build", "core", "docs"]
     lines = []
-    for i in range(900):
+    for i in range(n):
         sha = f"{rng.getrandbits(160):040x}"[:9]
         lines.append(f"{sha} {rng.choice(verbs)}({rng.choice(areas)}): {rng.choice(['handle', 'support', 'avoid', 'improve'])} {rng.choice(['edge case', 'timeout', 'retry logic', 'null check', 'pagination', 'cache key'])} #{rng.randint(100, 9999)}")
     return "\n".join(lines)
 
 
-def csv_export() -> str:
+def csv_export(n: int = 380) -> str:
     rng = random.Random(131)
     lines = ["order_id,customer,sku,qty,unit_price,currency,status,created_at"]
-    for i in range(2200):
+    for i in range(n):
         lines.append(
             f"ORD-{100000 + i},{rng.choice(FIRST)}-{rng.randint(1, 999)},SKU-{rng.randint(1000, 9999)},"
             f"{rng.randint(1, 12)},{rng.uniform(3, 400):.2f},USD,{rng.choice(['paid', 'paid', 'refunded', 'pending'])},"
@@ -329,20 +330,22 @@ def docker_build() -> str:
     return "\n".join(lines)
 
 
+# (name, generator, tool). JSON APIs arrive through MCP tools (inline up to
+# ~50k chars); everything else is Bash output (read back up to ~30k chars).
 SAMPLES = [
-    ("pretty_api_json", pretty_api_json),
-    ("compact_api_json", compact_api_json),
-    ("kubectl_pods_json", kubectl_pods_json),
-    ("npm_install_log", npm_install_log),
-    ("pytest_output", pytest_output),
-    ("access_log", access_log),
-    ("app_log", app_log),
-    ("file_listing", file_listing),
-    ("minified_js", minified_js),
-    ("base64_json", base64_json),
-    ("git_log_output", git_log_output),
-    ("csv_export", csv_export),
-    ("docker_build", docker_build),
+    ("pretty_api_json", pretty_api_json, "mcp"),
+    ("compact_api_json", compact_api_json, "mcp"),
+    ("kubectl_pods_json", kubectl_pods_json, "Bash"),
+    ("npm_install_log", npm_install_log, "Bash"),
+    ("pytest_output", pytest_output, "Bash"),
+    ("access_log", access_log, "Bash"),
+    ("app_log", app_log, "Bash"),
+    ("file_listing", file_listing, "Bash"),
+    ("minified_js", minified_js, "Bash"),
+    ("base64_json", base64_json, "mcp"),
+    ("git_log_output", git_log_output, "Bash"),
+    ("csv_export", csv_export, "Bash"),
+    ("docker_build", docker_build, "Bash"),
 ]
 
 # Each scenario: list of (tool_name, command, output) calls in ONE session.
@@ -353,8 +356,8 @@ SCENARIOS = {
         ("Bash", "python -m pytest", pytest_output(seed=525, fixed=True)),
     ],
     "kubectl_poll": [
-        ("Bash", "kubectl get pods -A -o json", kubectl_pods_json(seed=303, phase_flip=17)),
-        ("Bash", "kubectl get pods -A -o json", kubectl_pods_json(seed=303, phase_flip=17)),
+        ("Bash", "kubectl get pods -A -o json", kubectl_pods_json(seed=303, phase_flip=9)),
+        ("Bash", "kubectl get pods -A -o json", kubectl_pods_json(seed=303, phase_flip=9)),
         ("Bash", "kubectl get pods -A -o json", kubectl_pods_json(seed=303, phase_flip=-1)),
     ],
     "identical_rerun": [
@@ -362,3 +365,10 @@ SCENARIOS = {
         ("Bash", "find node_modules -type f", file_listing()),
     ],
 }
+
+# Output far beyond what the harness inlines: the hook only ever sees the
+# read-back window, and without ctxslim the model gets a short preview.
+OVERSIZE = [
+    ("oversize_app_log", lambda: app_log(4500), "Bash"),
+    ("oversize_json", lambda: pretty_api_json(400), "Bash"),
+]
