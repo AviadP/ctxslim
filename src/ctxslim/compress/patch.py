@@ -89,12 +89,19 @@ def _parse(lines: list[str]):
         # Inside a hunk a line is body iff it starts with ' ', '+', '-' or '\\'.
         # Declared counts only settle the one ambiguity (a '--- '/'+++ ' line),
         # so a wrong count or a truncated diff can never swallow the next file.
-        in_body = hunk is not None and (
-            (ln[:1] in " +-\\" and not (ln.startswith(("--- ", "+++ ")) and old_left <= 0 and new_left <= 0))
-            or (ln == "" and (old_left > 0 or new_left > 0))
-        )
+        tag = ln[:1]
+        open_counts = old_left > 0 or new_left > 0
+        if hunk is None:
+            in_body = False
+        elif tag == "":
+            in_body = open_counts  # a blank context line whose space was stripped
+        elif tag in (" ", "+", "-", "\\"):
+            # once the declared counts are used up, a file header or a mail
+            # signature ("-- ") is not part of the hunk
+            in_body = open_counts or not (ln.startswith(("--- ", "+++ ")) or ln.rstrip() == "--")
+        else:
+            in_body = False
         if in_body:
-            tag = ln[:1]
             if tag == "+":
                 new_left -= 1
                 hunk.adds += 1
@@ -205,13 +212,13 @@ def compress_diff(lines: list[str], budget: int) -> str:
             if depth >= len(f.hunks) or misses >= 6:
                 continue
             h = f.hunks[depth]
-            changed = [ln for ln in h.lines if ln[:1] in "+-"]
+            changed = [ln for ln in h.lines if ln[:1] in ("+", "-")]
             block = [clip(h.header, MAX_BODY_LINE)]
             block += [clip(ln, MAX_BODY_LINE) for ln in changed[:MAX_HUNK_LINES]]
             if len(changed) > MAX_HUNK_LINES:
                 rest = changed[MAX_HUNK_LINES:]
-                block.append(f"[… +{sum(1 for ln in rest if ln[0] == '+')} "
-                             f"−{sum(1 for ln in rest if ln[0] == '-')} more in this hunk …]")
+                block.append(f"[… +{sum(1 for ln in rest if ln[:1] == '+')} "
+                             f"−{sum(1 for ln in rest if ln[:1] == '-')} more in this hunk …]")
             cost = sum(len(x) + 1 for x in block) + (0 if id(f) in opened else len(f.path) + 4)
             if cost > remaining:
                 misses += 1

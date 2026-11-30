@@ -57,7 +57,7 @@ def compress(text: str, hint: str = "", limit: int | None = None) -> Compressed 
     cap = int(full * density_scale(cleaned))
     if len(cleaned) <= full and len(cleaned) <= len(text) * (1 - MIN_SAVINGS):
         # only terminal noise (colour codes, progress redraws) made it large
-        return Compressed(cleaned, "clean", len(text), lossless=True)
+        return Compressed(cleaned, "clean", len(text))
     try:
         body, strategy, lossless = _dispatch(cleaned, hint, cap, full)
     except Exception:
@@ -74,7 +74,7 @@ def compress(text: str, hint: str = "", limit: int | None = None) -> Compressed 
     if len(body) > len(text) * (1 - MIN_SAVINGS):
         if len(cleaned) <= len(text) * (1 - MIN_SAVINGS) and len(cleaned) <= hard:
             # nothing to restructure, but the control-sequence noise alone was worth removing
-            return Compressed(cleaned, "clean", len(text), lossless=True)
+            return Compressed(cleaned, "clean", len(text))
         return None
     return Compressed(body=body, strategy=strategy, original_chars=len(text), lossless=lossless)
 
@@ -82,7 +82,10 @@ def compress(text: str, hint: str = "", limit: int | None = None) -> Compressed 
 def header(comp: Compressed, store_id: str, slim: str = "slim", note: str = "") -> str:
     """First line of every digest: what this is and how to get the rest."""
     sizes = f"{comp.original_chars:,}→{len(comp.body):,} chars"
-    if comp.lossless:
+    if comp.strategy == "clean":
+        line = (f"[ctxslim: colour codes and progress redraws removed, {sizes}; the text "
+                f"below is otherwise complete · original: {slim} get {store_id}")
+    elif comp.lossless:
         line = (f"[ctxslim: re-encoded {sizes}, nothing omitted · "
                 f"original: {slim} get {store_id}")
     else:
@@ -146,7 +149,12 @@ def _dispatch(text: str, hint: str, cap: int, full: int) -> tuple[str, str, bool
     if evidence < 0.3 and kind != "log":
         sniffed = textmod.sniff_file_kind(lines)
         if sniffed:
-            return textmod.compress_outline(lines, cap, sniffed), sniffed, False
+            # Guessed from the content, not named by a file: it may still be
+            # command output, so error lines are kept alongside the outline.
+            # (In source code those words are vocabulary, and the bar for
+            # calling something code is high.)
+            body = textmod.compress_outline(lines, cap, sniffed, keep_errors=sniffed != "code")
+            return body, sniffed, False
 
     if len(text) / n >= textmod.BLOB_AVG_LINE:
         return textmod.compress_chars(text, n, cap), "blob", False

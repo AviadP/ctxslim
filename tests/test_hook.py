@@ -349,3 +349,62 @@ def test_tools_needing_exact_text_are_never_rewritten(tool, noisy_log):
     payload = {"tool_name": tool, "tool_input": {"file_path": "/x/app.log"},
                "tool_response": {"content": noisy_log, "text": noisy_log}}
     assert process(payload) is None
+
+
+# --- regressions from the v0.3 code review ---------------------------------------------
+
+def test_unchanged_small_rerun_is_not_reported_as_a_change():
+    base = [f"check {i}: service healthy, latency nominal, queue empty" for i in range(40)]
+    healthy = "\n".join(base)
+    degraded = "\n".join(base[:39] + ["check 39: service DEGRADED, failing over"])
+    assert process(_bash_payload(healthy, command="status", session="s")) is None
+    assert "DEGRADED" in _out(process(_bash_payload(degraded, command="status", session="s")))
+    # third run: identical to the second. Not a change — and not a diff against run 1.
+    assert process(_bash_payload(degraded, command="status", session="s")) is None
+    # a real change after that is diffed against the latest output
+    recovered = _out(process(_bash_payload(healthy, command="status", session="s")))
+    assert "-check 39: service DEGRADED" in recovered
+
+
+def test_rerun_diff_ignores_the_bash_description_field():
+    def call(text, description):
+        payload = _bash_payload(text, command="make test", session="s")
+        payload["tool_input"]["description"] = description
+        return process(payload)
+
+    call(_varied_log(1), "Run the tests")
+    second = _out(call(_varied_log(2), "Re-run the tests after the fix"))
+    assert "changes vs its previous output" in second
+
+
+@pytest.mark.parametrize("cmd", [
+    "'/Users/Jo Smith/ctxslim/.venv/bin/slim' get abcd1234",
+    '"/opt/my tools/slim" lines abcd1234 1-9',
+    "cd /tmp && '/a b/slim' grep abcd1234 error",
+])
+def test_retrieval_by_shell_quoted_path_is_never_recompressed(cmd, noisy_log):
+    assert process(_bash_payload(noisy_log, command=cmd)) is None
+
+
+def test_retrieval_command_given_to_the_model_is_always_guarded(monkeypatch, noisy_log):
+    """Whatever form slim_command() produces must be recognised by the guard."""
+    from ctxslim import rewrite
+
+    monkeypatch.setattr(rewrite.shutil, "which", lambda name: None)
+    for argv0, executable in (("/Users/Jo Smith/ctxslim/.venv/bin/slim", "/usr/bin/python3"),
+                              ("/x/__main__.py", "/Users/Jo Smith/py/bin/python3")):
+        monkeypatch.setattr(rewrite.sys, "argv", [argv0])
+        monkeypatch.setattr(rewrite.sys, "executable", executable)
+        monkeypatch.setattr(rewrite.os, "access", lambda path, mode: True)
+        command = f"{rewrite.slim_command()} get abcd1234"
+        assert _is_slim_invocation({"tool_input": {"command": command}}), command
+
+
+@pytest.mark.parametrize("n,window", [(29_900, False), (30_000, True), (31_234, False), (50_000, True)])
+def test_only_output_cut_exactly_at_a_limit_is_treated_as_a_window(n, window):
+    line = "2026-08-19 10:00:00 INFO request completed in 12ms path=/v1/items status=200\n"
+    text = (line * 3000)[:n]
+    first = _out(process(_bash_payload(text, command="cat app.log", session="s"))).splitlines()[0]
+    assert ("output limit" in first) is window
+    again = _out(process(_bash_payload(text, command="cat app.log", session="s")))
+    assert ("identical to an earlier result" in again) is not window  # complete output: deduplicated

@@ -71,29 +71,58 @@ def split_lines(text: str) -> list[str]:
     return lines
 
 
+_ERASE = re.compile(r"\x1b\[[012]?K")  # erase (part of) the line
+_NOT_WORDS = re.compile(r"[^\w\s]+")
+_SPACES = re.compile(r"\s+")
+_DIGITS = re.compile(r"\d+")
+RECORD_SEPARATOR = " ␍ "
+
+
 def strip_control(text: str) -> str:
     """Remove terminal control noise: ANSI escapes and carriage-return redraws.
 
-    A progress bar redrawn 40 times with `\\r` is one visible line; colour
+    A progress bar redrawn 40 times with `\r` is one visible line; colour
     codes are invisible. Both cost tokens and break pattern matching. The
     result is what a terminal would show once the command has finished.
+
+    A bare `\r` is only treated as a redraw when it behaves like one. Text
+    whose *records* end in `\r` (old Mac line endings, HL7 segments) keeps
+    every record, joined visibly on one line — never silently overwritten.
     """
-    if "\x1b" in text:
-        text = _ANSI.sub("", text)
     if "\r" in text:
         text = text.replace("\r\n", "\n")
-        if "\r" in text:
+        returns = text.count("\r")
+        if returns:
+            # hardly any line feeds for all those returns: `\r` is the line ending
+            records = returns >= 20 and text.count("\n") * 100 < returns
             text = "\n".join(
-                _overwrite(line) if "\r" in line else line for line in text.split("\n")
+                _redraw(line, records) if "\r" in line else line for line in text.split("\n")
             )
+    if "\x1b" in text:
+        text = _ANSI.sub("", text)
     return text
 
 
-def _overwrite(line: str) -> str:
+def _shape(segment: str) -> str:
+    """What stays the same between two redraws of one progress line: the
+    words. Numbers, bars, spinners and padding are what a redraw changes."""
+    return _SPACES.sub(" ", _DIGITS.sub("#", _NOT_WORDS.sub("·", segment))).strip()
+
+
+def _redraw(line: str, records: bool) -> str:
+    segments = [(bool(_ERASE.search(raw)), _ANSI.sub("", raw)) for raw in line.split("\r")]
+    visible = [seg for _, seg in segments if seg]
+    if not records:
+        # redraws of one line look alike; many different-looking segments are data
+        records = len({_shape(seg) for seg in visible}) > max(2, len(visible) // 5)
+    if records:
+        return RECORD_SEPARATOR.join(visible)
     shown = ""
-    for segment in line.split("\r"):
-        if segment:
-            shown = segment + shown[len(segment):]
+    for erased, seg in segments:
+        if erased:
+            shown = seg  # the line was cleared: nothing of the old text remains
+        elif seg:
+            shown = seg + shown[len(seg):]  # plain overwrite: a longer old tail stays
     return shown
 
 

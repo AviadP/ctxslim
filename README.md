@@ -99,7 +99,8 @@ output: it should start with `[ctxslim`. Afterwards `slim stats` shows what was 
 - Bash output is read back up to ~30,000 chars; larger results reach the model as a
   saved-file path plus a 2,000-char preview. ctxslim therefore works on the 4k–30k
   range, where the alternative is the full text in context. For a truncated window
-  it produces a short digest that says it covers only the first 30,000 chars.
+  (output cut at exactly the limit) it produces a short digest that says so, and
+  never calls two such windows identical.
 - MCP text results are inlined up to ~50,000 chars — the largest savings.
 - **Failed commands are never rewritten.** A non-zero exit is delivered by Claude
   Code as a tool failure (`PostToolUseFailure`), which hooks cannot modify, so a
@@ -143,7 +144,7 @@ command the model is given always exists.
 |---|---|
 | Same bytes this agent was already shown | one-line reference naming the earlier command |
 | Rerun of the same command, mostly unchanged | unified diff vs the previous output; at most 3 diffs in a row, then a full digest again |
-| JSON (also JSON cut off by an output limit) | compact; arrays of records → table, nested records flattened to dotted columns; **profile of all rows** (value counts, ranges, constants) and **notable rows** (rare values, error-ish strings); hex/base64 blobs clipped |
+| JSON (also JSON cut off by an output limit) | compact; arrays of records → table, nested records flattened to dotted columns; **profile of all rows** (value counts, ranges, constants) and **notable rows** (rare values, error-ish strings); sha256-size digests and base64 blobs clipped, shorter ids (ObjectIds, git SHAs) kept whole |
 | JSON lines | the same table, numbered by source line |
 | Unified diff (`git diff/show/log -p`) | commit message, **every file** with ±counts and its line range, then changed lines of whole hunks, round-robin across files |
 | `path:line: text` (grep, rg, linters, compilers) | grouped by file — path once; every file listed with its count; per-code summary with one example each, so a rare error among hundreds survives |
@@ -152,7 +153,7 @@ command the model is given always exists.
 | Source code, markdown, config (by content or `cat file.ext`) | head + tail + **outline** of the omitted part with line numbers |
 | Logs / repetitive output | head, tail, every error with its traceback frames, one-off lines, and the top repeating patterns with counts |
 | Anything else | head/tail window plus error lines, with hidden error lines counted |
-| Colour codes and `\r` progress redraws | removed first — often that alone is enough |
+| Colour codes and `\r` progress redraws | removed first — often that alone is enough. Records that merely *end* in `\r` are kept, never overwritten |
 | Minified / encoded blobs | short prefix and suffix |
 
 ## What is stored locally
@@ -185,14 +186,14 @@ python3 bench/run.py --compare bench/baseline_v0.2.json --compare bench/baseline
 | no hook | 281,622 | 100% |
 | v0.1 | 72,243 | 65% |
 | v0.2 | 40,278 | 62% |
-| **v0.3** | **25,397** | **94%** |
+| **v0.3** | **25,471** | **94%** |
 
 v0.3 injects 91% fewer tokens than no hook, 37% fewer than v0.2 and 65% fewer than
 v0.1, while retaining far more. The retention metric did not exist before v0.3; it
 showed that v0.2's savings had come partly at the expense of fidelity on content the
 earlier benchmark did not cover (source code, diffs, search results, compiler errors).
 
-Lowering `CTXSLIM_BUDGET` trades retention for tokens smoothly — 3000: 21.9k tokens
+Lowering `CTXSLIM_BUDGET` trades retention for tokens smoothly — 3000: 22.0k tokens
 at 91%; 2500: 19.3k at 87% — still above both earlier versions on both axes. The
 default favours fidelity.
 

@@ -36,7 +36,7 @@ _CODE_EXT = {"py", "pyi", "js", "jsx", "mjs", "cjs", "ts", "tsx", "go", "rs", "j
              "c", "h", "cc", "cpp", "hpp", "cs", "rb", "php", "swift", "scala", "sh", "bash",
              "zsh", "lua", "pl", "r", "sql", "css", "scss", "html", "vue", "svelte", "tf",
              "dart", "ex", "exs", "clj", "hs", "m", "mm", "proto", "gradle"}
-_DOC_EXT = {"md", "mdx", "rst", "adoc", "txt"}
+_DOC_EXT = {"md", "mdx", "rst", "adoc"}  # not "txt": as often a saved log as a document
 _CONFIG_EXT = {"yaml", "yml", "toml", "ini", "cfg", "conf", "env", "properties"}
 _LOG_EXT = {"log", "out", "err"}
 _FILE_CMD = re.compile(r"^\s*(?:cat|bat|head|tail|sed|nl|less|more)\b[^|;&<>]*?[\w./~-]*\.(\w{1,10})\s*$")
@@ -59,6 +59,10 @@ _DEF = re.compile(
     r"(?:export\s+)?(?:const|let|var)\s+\w+\s*=\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*=>)"
 )
 _HEADING = re.compile(r"^#{1,6}\s+\S")
+# what a real markdown document has besides top-level "# " lines (which shell
+# scripts also print as banners): sub-headings, list items, fences, links
+_MD_FEATURE = re.compile(r"^(?:#{2,6}\s+\S|\s*[-*+] \S|\s*\d+\. \S|```)|\[[^\]]+\]\([^)]+\)")
+_NUMBERISH = re.compile(r"^[-+]?\d[\d.,:/\-]*$")
 _SECTION = re.compile(r"^(?:\[[^\]]+\]\s*$|[\w.\"'-][^:=#]*[:=]\s*(?:[|>]-?)?\s*$)")
 _NOT_A_SECTION = re.compile(r"^(?:[})\]]|else\b|try\b|finally\b|except\b|#|//|/\*|\*|\"\"\"|''')")
 
@@ -100,7 +104,8 @@ def sniff_file_kind(lines: list[str]) -> str | None:
         elif not in_fence and _HEADING.match(ln):
             headings += 1
     if headings >= 3 and headings >= 0.01 * n and top < 3:
-        return "markdown"
+        if sum(1 for ln in content if _MD_FEATURE.search(ln)) >= 3:
+            return "markdown"
     return None
 
 
@@ -151,23 +156,37 @@ def _pick_outline(entries: list, cap: int) -> list:
     return sorted(set(chosen))
 
 
-def compress_outline(lines: list[str], budget: int, kind: str) -> str:
+def compress_outline(lines: list[str], budget: int, kind: str, keep_errors: bool = False) -> str:
+    """`keep_errors`: the kind was guessed from the content rather than given
+    by a file name, so this may still be command output — error/warning lines
+    in the omitted part are listed too, and counted when they do not fit."""
     n = len(lines)
     entries = _outline(lines, kind)
     body = ""
-    for head, tail, cap, limit in ((40, 10, 90, 200), (28, 8, 70, 160), (18, 6, 50, 140),
-                                   (10, 4, 35, 120), (6, 2, 20, 100)):
+    for head, tail, cap, limit, err_cap in ((40, 10, 90, 200, 12), (28, 8, 70, 160, 10),
+                                            (18, 6, 50, 140, 8), (10, 4, 35, 120, 6),
+                                            (6, 2, 20, 100, 4)):
         head, tail = min(head, n), min(tail, max(0, n - head))
         middle = [e for e in entries if head < e[0] <= n - tail]
         chosen = _pick_outline(middle, cap)
+        errors, hidden = [], 0
+        if keep_errors:
+            window = set(range(head)) | set(range(n - tail, n))
+            picked, total = select_important(lines, window, err_cap)
+            errors = [(i + 1, len(lines[i]) - len(lines[i].lstrip()), lines[i].strip()) for i in picked]
+            hidden = total - sum(1 for i in picked if IMPORTANT.search(lines[i]))
         out = [clip(ln, limit) for ln in lines[:head]]
         if n - tail > head:
             what = "headings" if kind == "markdown" else "definitions/sections"
-            note = f"{what} inside, as `line: text`" if chosen else ""
+            listed = sorted(set(chosen) | set(errors))
+            label = f"{what} and error lines" if errors else what
+            note = f"{label} inside, as `line: text`" if listed else ""
             out.append(omitted(head + 1, n - tail, note))
-            out.extend(f"  {no}: {' ' * min(indent, 8)}{clip(text, limit)}" for no, indent, text in chosen)
+            out.extend(f"  {no}: {' ' * min(indent, 8)}{clip(text, limit)}" for no, indent, text in listed)
             if len(chosen) < len(middle):
                 out.append(f"  [+{len(middle) - len(chosen)} more {what} not listed]")
+            if hidden:
+                out.append(f"  [+{hidden} more error/warning line{'s' * (hidden != 1)} not shown]")
         out.extend(clip(ln, limit) for ln in lines[n - tail:] if tail)
         body = "\n".join(out)
         if len(body) <= budget:
@@ -268,10 +287,22 @@ def parse_delimited(lines: list[str]) -> str | None:
     if len(content) < 20:
         return None
     sample = content[:: max(1, len(content) // 60)]
+    header = content[0]
+    header_tpl = _template(header)
     for delim in (",", "\t", "|", ";"):
-        cols = content[0].count(delim)
-        if cols >= 2 and sum(1 for ln in sample if ln.count(delim) == cols) >= 0.95 * len(sample):
-            return delim
+        cols = header.count(delim)
+        if cols < 2 or sum(1 for ln in sample if ln.count(delim) == cols) < 0.95 * len(sample):
+            continue
+        # Lines with a regular comma count are not yet a table ("step 3, loss
+        # 0.2, lr 0.001"). A header names its columns: no bare numbers, and it
+        # does not look like the rows beneath it.
+        if any(_NUMBERISH.match(c.strip()) for c in header.split(delim)):
+            continue
+        if sum(1 for ln in sample[1:] if _template(ln) == header_tpl) > 0.05 * len(sample):
+            continue
+        if delim == "," and sum(1 for ln in sample if ", " in ln) > 0.5 * len(sample):
+            continue
+        return delim
     return None
 
 
@@ -288,23 +319,36 @@ def _typed(cell: str):
 
 def compress_delimited(lines: list[str], delim: str, budget: int) -> str:
     n = len(lines)
-    header = [h.strip() or f"col{i + 1}" for i, h in enumerate(lines[0].split(delim))]
-    rows, row_lines = [], []
-    for i, ln in enumerate(lines[1:], 1):
+    first = next(i for i, ln in enumerate(lines) if ln.strip())  # the header line
+    header = []
+    for k, h in enumerate(lines[first].split(delim)):
+        name = h.strip() or f"col{k + 1}"
+        header.append(name if name not in header else f"{name}#{k + 1}")
+    rows, row_lines, stray = [], [], []
+    for i in range(first + 1, n):
+        ln = lines[i]
+        if not ln.strip():
+            continue
         cells = ln.split(delim)
         if len(cells) == len(header):
             rows.append({h: _typed(c) for h, c in zip(header, cells)})
             row_lines.append(i)
+        else:
+            stray.append(i)
+    # a line that does not fit the columns is not a row — it may be the error
+    stray_errors = [i for i in stray if IMPORTANT.search(lines[i])]
     name = {",": "comma", "\t": "tab", "|": "pipe", ";": "semicolon"}[delim]
     body = ""
     for head, tail, cap, limit in ((8, 3, 10, 300), (5, 2, 6, 200), (3, 1, 3, 160), (2, 1, 1, 120)):
-        window = set(range(min(head + 1, n))) | set(range(max(0, n - tail), n))
+        window = set(range(min(first + head + 1, n))) | set(range(max(0, n - tail), n))
         base = {k for k, i in enumerate(row_lines) if i in window}
         notable = [row_lines[k] for k in jsonlike._notable_rows(rows, base, cap)]
-        keep = sorted(window | set(notable))
-        out = [f"{name}-delimited table: {n - 1} rows × {len(header)} cols; header, first {head}, "
-               f"last {tail}" + (f", {len(notable)} notable rows" if notable else "")]
-        out += render_kept(lines, keep, limit)
+        errors = [i for i in stray_errors if i not in window][:cap]
+        keep = sorted(window | set(notable) | set(errors))
+        out = [f"{name}-delimited table: {len(rows)} rows × {len(header)} cols; header, first {head}, "
+               f"last {tail}" + (f", {len(notable)} notable rows" if notable else "")
+               + (f"; {len(stray)} lines do not fit the columns" if stray else "")]
+        out += render_kept(lines, keep, limit, set(stray_errors) - set(keep))
         out += jsonlike._profile(rows, len(rows))
         body = "\n".join(out)
         if len(body) <= budget:

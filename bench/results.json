@@ -13,7 +13,7 @@
  },
  "kubectl_pods_json": {
   "original_tokens": 11043,
-  "injected_tokens": 1038,
+  "injected_tokens": 1064,
   "probes_hit": 9,
   "probes_total": 9
  },
@@ -109,7 +109,7 @@
  },
  "markdown_doc": {
   "original_tokens": 4652,
-  "injected_tokens": 772,
+  "injected_tokens": 783,
   "probes_hit": 19,
   "probes_total": 19
  },
@@ -121,7 +121,7 @@
  },
  "ansi_progress": {
   "original_tokens": 10783,
-  "injected_tokens": 616,
+  "injected_tokens": 627,
   "probes_hit": 8,
   "probes_total": 8
  },
@@ -139,13 +139,13 @@
  },
  "oversize:oversize_app_log": {
   "original_tokens": 813,
-  "injected_tokens": 449,
+  "injected_tokens": 469,
   "probes_hit": 0,
   "probes_total": 0
  },
  "oversize:oversize_json": {
   "original_tokens": 854,
-  "injected_tokens": 461,
+  "injected_tokens": 481,
   "probes_hit": 0,
   "probes_total": 0
  },
@@ -157,7 +157,7 @@
  },
  "scenario:kubectl_poll": {
   "original_tokens": 33133,
-  "injected_tokens": 1450,
+  "injected_tokens": 1476,
   "probes_hit": 4,
   "probes_total": 4
  },

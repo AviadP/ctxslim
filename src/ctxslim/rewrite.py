@@ -30,9 +30,11 @@ BASH_READBACK_DEFAULT = 30000
 READBACK_BUDGET = 1500  # the harness previews only ~2,000 chars of oversized output
 
 # Never compress the output of slim's own retrieval commands, or the original
-# would stay unreachable. Matches `slim get …` by name or by any path.
+# would stay unreachable. Matches `slim get …` by name, by any path, and by a
+# shell-quoted path (an install directory with a space in it).
 _SLIM_CMD = re.compile(
-    r"(?:^|[\s;&|(`])(?:[^\s;&|]*[/\\])?slim(?:\.exe)?\s+"
+    r"(?:^|[\s;&|(`])"
+    r"(?:([\"'])[^\"']*[/\\]slim(?:\.exe)?\1|(?:[^\s;&|]*[/\\])?slim(?:\.exe)?)\s+"
     r"(?:get|grep|lines|ls|clean|stats|doctor|hooks)\b"
     r"|-m\s+ctxslim\b"
 )
@@ -117,11 +119,19 @@ class _Context:
         start of what we return, so the digest must be short and say so."""
         if self.tool != "Bash":
             return None, ""
-        if len(text) < _env_int("BASH_MAX_OUTPUT_LENGTH", BASH_READBACK_DEFAULT) - 200:
+        n = len(text)
+        # Claude Code cuts the read-back at exactly its limit. The limit can
+        # also be raised in settings, which a hook cannot see — but limits are
+        # round numbers, and a complete output almost never is.
+        at_limit = n == _env_int("BASH_MAX_OUTPUT_LENGTH", BASH_READBACK_DEFAULT) or (
+            n >= BASH_READBACK_DEFAULT and n % 1000 == 0
+        )
+        if not at_limit:
             return None, ""
         return READBACK_BUDGET, (
-            f"NOTE: built from the first {len(text):,} chars the harness read back, "
-            "not the complete output — the harness-saved output file has everything"
+            f"NOTE: {n:,} chars is exactly an output limit, so this is probably a cut-off "
+            "read-back window, not the complete output; if the harness saved the full "
+            "output to a file, that file has the rest"
         )
 
 
@@ -197,9 +207,11 @@ def _compress_str(text: str, ctx: _Context, field: str) -> str | None:
 
     comp = compress(text, hint=ctx.hint)
 
-    prev = next(
-        (e for e in reversed(events) if e.get("k") == key and e.get("sha") != sha), None
-    )
+    prev = next((e for e in reversed(events) if e.get("k") == key), None)
+    if prev is not None and prev.get("sha") == sha:
+        # Unchanged since the previous run (too small for a reference): a diff
+        # against some older run would report changes that did not just happen.
+        prev = None
     if prev is not None and int(prev.get("d", 0)) < dedup.MAX_CHAIN:
         diff = _rerun_diff(text, comp, prev)
         if diff is not None:
@@ -290,11 +302,13 @@ def _hint(payload: dict) -> str:
 
 
 def _input_key(payload: dict) -> str:
-    raw = json.dumps(
-        {"tool": payload.get("tool_name"), "input": payload.get("tool_input")},
-        sort_keys=True,
-        default=str,
-    )
+    """Identity of an invocation, for "the same command as before". For Bash
+    that is the command alone: its `description` is free text the model words
+    differently each time, and would make every rerun look like a new command."""
+    tool, tool_input = payload.get("tool_name"), payload.get("tool_input")
+    if tool == "Bash" and isinstance(tool_input, dict) and isinstance(tool_input.get("command"), str):
+        tool_input = {"command": tool_input["command"]}
+    raw = json.dumps({"tool": tool, "input": tool_input}, sort_keys=True, default=str)
     return hashlib.sha1(raw.encode()).hexdigest()[:12]
 
 

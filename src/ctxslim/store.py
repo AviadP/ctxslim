@@ -32,18 +32,24 @@ _ENC = {"encoding": "utf-8", "errors": "surrogatepass"}
 
 def store_dir() -> Path:
     d = Path(os.environ.get("CTXSLIM_STORE", "~/.ctxslim/store")).expanduser()
-    if not d.is_dir():
-        d.mkdir(parents=True, exist_ok=True)
-        try:
-            os.chmod(d, 0o700)
-        except OSError:
-            pass
+    _private_dir(d)
     return d
+
+
+def _private_dir(d: Path) -> None:
+    """Create if needed, and make owner-only — also when an older version
+    (or a permissive umask) left it world-listable."""
+    d.mkdir(parents=True, exist_ok=True)
+    try:
+        if d.stat().st_mode & 0o077:
+            os.chmod(d, 0o700)
+    except OSError:
+        pass
 
 
 def _sessions_dir() -> Path:
     d = store_dir() / "sessions"
-    d.mkdir(mode=0o700, exist_ok=True)
+    _private_dir(d)
     return d
 
 

@@ -15,7 +15,7 @@ import os
 import re
 from collections import Counter
 
-from .common import clip
+from .common import IMPORTANT, clip
 
 # path:line[:col]: text   (grep -n, rg, ruff, mypy, gcc/clang, go vet, eslint unix)
 _COLON = re.compile(r"^((?:[A-Za-z]:[\\/])?[^:\s]{1,300}?):(\d+):(?:(\d+):)?(.*)$")
@@ -78,7 +78,9 @@ def compress_matches(parsed, budget: int, full: int | None = None) -> tuple[str,
     def stray(limit=None):
         if not other:
             return []
-        shown = other if limit is None else other[:2] + other[-limit:] if len(other) > limit + 2 else other
+        if limit is None:  # lossless tier: verbatim
+            return ["other lines:"] + [f"  {ln}" for _, ln in other]
+        shown = other[:2] + other[-limit:] if len(other) > limit + 2 else other
         out = ["other lines:"] + [f"  {clip(ln, 300)}" for _, ln in shown]
         if len(shown) < len(other):
             out.insert(1, f"  [{len(other) - len(shown)} of {len(other)} not shown]")
@@ -160,6 +162,24 @@ def _fit_per_group(costs: list[list[int]], budget: int) -> list[int]:
 
 # --- path listings -------------------------------------------------------------
 
+MAX_OTHER_SHOWN = 8
+
+
+def _other_lines(other: list[str]) -> list[str]:
+    """Lines of a listing that are not paths — usually errors (`find: …:
+    Permission denied`). Error-ish ones first; what does not fit is counted."""
+    if not other:
+        return []
+    errors = [ln for ln in other if IMPORTANT.search(ln)]
+    shown = errors[:MAX_OTHER_SHOWN]
+    shown += [ln for ln in other if ln not in errors][: MAX_OTHER_SHOWN - len(shown)]
+    out = [f"other lines ({len(other)}):"] + [f"  {clip(ln, 200)}" for ln in shown]
+    if len(shown) < len(other):
+        hidden_errors = len(errors) - len([ln for ln in shown if ln in errors])
+        note = f", {hidden_errors} of them error/warning lines" if hidden_errors else ""
+        out.append(f"  [{len(other) - len(shown)} more not shown{note}]")
+    return out
+
 def parse_paths(lines: list[str]):
     content = [ln for ln in lines if ln.strip()]
     if len(content) < MIN_PATHS:
@@ -185,10 +205,12 @@ def compress_paths(parsed, budget: int, full: int | None = None) -> tuple[str, b
         dirs.setdefault(key, []).append(base)
 
     head = f"{len(paths)} paths in {len(dirs)} directories — grouped: dir/ (count): names"
-    tail = [f"other lines: {clip(ln, 200)}" for ln in other[:5]]
+    tail = _other_lines(other)
 
     everything = [head] + [f"{d} ({len(names)}): {' '.join(names)}" if names else d
-                           for d, names in dirs.items()] + tail
+                           for d, names in dirs.items()]
+    if other:  # lossless tier: every one of them, verbatim
+        everything += [f"other lines ({len(other)}):"] + [f"  {ln}" for ln in other]
     body = "\n".join(everything)
     if len(body) <= (full or budget):
         return body, True

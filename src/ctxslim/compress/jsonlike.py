@@ -28,8 +28,11 @@ MAX_PROFILE_PATHS = 28
 RARE_COUNT = 2
 DISTRIBUTION_MAX = 6
 
-_HEX_RE = re.compile(r"^(sha(?:1|256|512):)?([0-9a-fA-F]{24,})$")
-_HEX_RUN_RE = re.compile(r"[0-9a-fA-F]{32,}")  # digests embedded in longer strings
+# 64+ hex chars is a digest (sha256 and up). Shorter runs — ObjectIds (24),
+# MD5/UUIDs (32), git SHAs (40) — are identifiers the model has to be able to
+# pass on verbatim, so they are never clipped.
+_HEX_RE = re.compile(r"^(sha(?:256|512):)?([0-9a-fA-F]{64,})$")
+_HEX_RUN_RE = re.compile(r"[0-9a-fA-F]{64,}")  # digests embedded in longer strings
 _BLOB_RE = re.compile(r"^[A-Za-z0-9+/=_.:-]{200,}$")
 _HEX_KEEP = 12
 _BLOB_KEEP = 40
@@ -383,6 +386,8 @@ def _table(items: list, spec: _Spec, opts: _Opts, tables: list, path: str, numbe
         lines.extend(_profile(items, n))
     if len(show) < n or (spec.constants and not opts.lossless):
         consts = _constants(items)
+        consts += [f"{c}={_cell(v, opts)}" for c, v in spec.constants.items()
+                   if isinstance(v, (dict, list))]  # not scalar leaves: stats never saw them
         if consts:
             lines.append("same in every row: " + ", ".join(consts))
     if spec.untabulated:

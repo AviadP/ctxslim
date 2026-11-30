@@ -130,3 +130,15 @@ def test_torn_session_log_lines_are_skipped():
     with open(path, "a") as fh:
         fh.write('{"t": 99999999999, "k": "tor')  # a concurrent writer died mid-line
     assert [e["k"] for e in store.session_events("s1")] == ["good"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
+def test_store_directory_from_an_older_version_is_tightened():
+    d = store.store_dir()
+    (d / "sessions").mkdir(exist_ok=True)
+    os.chmod(d, 0o755)
+    os.chmod(d / "sessions", 0o755)
+    store.save("x", source="test", strategy="text")
+    store.record("s1", {"k": "x"})
+    assert stat.S_IMODE(d.stat().st_mode) == 0o700
+    assert stat.S_IMODE((d / "sessions").stat().st_mode) == 0o700

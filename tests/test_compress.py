@@ -400,7 +400,7 @@ def test_ansi_and_progress_redraws_are_removed():
     frames = "\r".join(f"\x1b[32m{'#' * k}\x1b[0m {k * 2}%" for k in range(1, 51))
     text = "\n".join([f"Downloading pkg{i}\n{frames}" for i in range(12)] + ["\x1b[33mDone: 12 packages\x1b[0m"])
     comp = compress(text)
-    assert comp is not None and comp.strategy == "clean" and comp.lossless
+    assert comp is not None and comp.strategy == "clean"
     assert "\x1b" not in comp.body and "\r" not in comp.body
     assert "Done: 12 packages" in comp.body
     assert comp.body.count("100%") == 12  # each bar collapses to its final state
@@ -505,3 +505,157 @@ def test_no_input_shape_crashes_or_blows_the_budget():
             if not comp.lossless:
                 assert len(comp.body) <= budget() * 1.5 + 250, comp.strategy
             assert render(comp, "abcd1234").count("\n") >= 1
+
+
+# --- regressions from the v0.3 code review ---------------------------------------------
+
+def _git_log_p(commits=7, changed=20):
+    out = []
+    for i in range(1, commits + 1):
+        out += [f"commit {i:x}{'a' * 39}", "Author: A <a@x>", "Date:   Mon", "", f"    change {i}", "",
+                f"diff --git a/f{i}.py b/f{i}.py", f"--- a/f{i}.py", f"+++ b/f{i}.py",
+                f"@@ -1,{changed} +1,{changed} @@"]
+        out += [f"-old {k} in commit {i}" for k in range(changed)]
+        out += [f"+new {k} in commit {i}" for k in range(changed)]
+        out.append("")  # the blank line git log -p prints before the next commit
+    return "\n".join(out)
+
+
+def test_git_log_p_blank_separators_do_not_crash_the_diff_digest():
+    comp = compress(_git_log_p())
+    assert comp is not None and comp.strategy == "patch"
+    assert "[diff: 7 files, +140 −140" in comp.body
+    for i in range(1, 8):
+        assert f"f{i}.py  +20 −20  1 hunk" in comp.body
+    assert "\n\n" not in comp.body.split("== f1.py")[1]  # blank lines are not "changes"
+    assert "[… +20 −6 more in this hunk …]" in comp.body
+    assert re.search(r"^commit 3a{11} change 3$", comp.body, re.M)  # each commit introduced
+
+
+def test_blank_context_line_inside_a_hunk_is_context_not_a_change():
+    out = ["diff --git a/x.py b/x.py", "--- a/x.py", "+++ b/x.py", "@@ -1,70 +1,70 @@"]
+    for i in range(34):
+        out += [f" context {i} " + "y" * 130, ""]  # the "" is a blank context line, space stripped
+    out += ["-removed line", "+added line", " tail"]
+    out += ["diff --git a/z.py b/z.py", "--- a/z.py", "+++ b/z.py", "@@ -1 +1 @@", "-a", "+b"]
+    comp = compress("\n".join(out))
+    assert comp is not None and comp.strategy == "patch"
+    assert "x.py  +1 −1  1 hunk" in comp.body and "z.py  +1 −1  1 hunk" in comp.body
+
+
+def test_comma_regular_log_is_not_a_table_and_keeps_its_error():
+    lines = [f"step {i}, loss {1 / (i + 1):.4f}, lr 0.001" for i in range(400)]
+    lines[200] = "RuntimeError: CUDA out of memory. Tried to allocate 2.00 GiB"
+    comp = compress("\n".join(lines))
+    assert comp is not None and comp.strategy != "table"
+    assert "CUDA out of memory" in comp.body
+
+
+def test_csv_header_is_the_first_non_empty_line_and_stray_errors_survive():
+    rows = ["id,name,status"] + [f"{i},user{i},{'ok' if i % 9 else 'bad'}" for i in range(500)]
+    rows[251] = "Traceback (most recent call last): export failed"
+    comp = compress("\n" + "\n".join(rows))
+    assert comp is not None and comp.strategy == "table"
+    assert "499 rows × 3 cols" in comp.body.splitlines()[0]
+    assert "1 lines do not fit the columns" in comp.body.splitlines()[0]
+    assert re.search(r"status: ok ×\d+, bad ×\d+", comp.body)
+    assert "export failed" in comp.body
+
+
+def test_saved_output_in_a_txt_file_keeps_its_errors():
+    out = [f"test_case_{i} ... ok   ({i * 3 % 17} ms) {'x' * (i % 23)}" for i in range(400)]
+    out[210] = "ERROR: test_payment_refund failed: AssertionError: 3 != 4"
+    comp = compress("\n".join(out), hint="cat results.txt")
+    assert comp is not None and comp.strategy not in ("markdown", "code", "config")
+    assert "test_payment_refund" in comp.body
+
+
+def test_hash_banners_are_not_markdown_and_errors_survive():
+    out = []
+    for stage in range(6):
+        out.append(f"# Stage {stage}")
+        out += [f"running step {stage}.{k} with args {'y' * (k % 19)} id={stage * 100 + k}" for k in range(70)]
+    out[250] = "ERROR: deploy failed: connection refused by 10.0.0.9"
+    comp = compress("\n".join(out))
+    assert comp is not None and comp.strategy != "markdown"
+    assert "deploy failed" in comp.body
+
+
+def test_content_sniffed_as_markdown_still_lists_error_lines():
+    md = ["# Deploy notes", ""]
+    for s in range(30):
+        md += [f"## Step {s}", "", f"- run the migration for shard {s}", f"- check [board](http://x/{s})", ""]
+        md += [f"Paragraph {s}.{k} of ordinary prose about the rollout." for k in range(6)] + [""]
+    md[150] = "ERROR: migration 14 failed: lock wait timed out"
+    text = "\n".join(md)
+    sniffed = compress(text)
+    assert sniffed.strategy == "markdown" and "151: ERROR: migration 14 failed" in sniffed.body
+    named = compress(text, hint="cat docs/deploy.md")  # a real document: outline only
+    assert named.strategy == "markdown" and "ERROR: migration 14 failed" not in named.body
+
+
+def test_bare_carriage_return_records_are_never_overwritten():
+    hl7 = "\r".join(f"OBX|{i}|NM|code{i}^Test {i}||{i * 1.5}|mg/dL|N" for i in range(200))
+    cleaned = strip_control(hl7)
+    assert "OBX|5|NM" in cleaned and "OBX|199|NM" in cleaned
+    assert len(split_lines(cleaned)) == len(split_lines(hl7))  # numbering invariant holds
+    mac = "\r".join(f"line {i} of an old Mac text file about {'topic ' * (i % 5)}" for i in range(300))
+    assert strip_control(mac).count("␍") == 299
+    comp = compress(hl7)
+    assert comp is None or (comp.strategy != "clean" and not comp.lossless)
+
+
+def test_erase_line_redraws_and_spinners_resolve_to_the_final_text():
+    assert strip_control("Downloading package… 100% eta 0:00:00\r\x1b[2KDone") == "Done"
+    assert strip_control("Downloading… 100%\x1b[K\rDone\x1b[K") == "Done"
+    assert strip_control("abcdef\rxy") == "xycdef"  # no erase: the old tail is still on screen
+    assert strip_control("⠋ Resolving…\r⠙ Resolving…\r⠹ Resolving…\r✔ Resolved 12 packages") == "✔ Resolved 12 packages"
+
+
+def test_clean_digest_does_not_claim_nothing_was_omitted():
+    frames = "\r".join(f"\x1b[32m{'#' * k}\x1b[0m {k * 2}%" for k in range(1, 51))
+    text = "\n".join([f"Downloading pkg{i}\n{frames}" for i in range(12)] + ["Done: 12 packages"])
+    comp = compress(text)
+    assert comp.strategy == "clean" and not comp.lossless
+    first = header(comp, "abcd1234")
+    assert "nothing omitted" not in first and "progress redraws removed" in first
+    assert "slim get abcd1234" in first
+
+
+def test_path_listing_never_drops_error_lines_uncounted():
+    def listing(per_dir):
+        paths = [f"/srv/app/dir{d}/file{i}.py" for d in range(20) for i in range(per_dir)]
+        for k in range(12):
+            paths.insert(len(paths) * k // 12, f"find: '/srv/secret{k}': Permission denied")
+        return "\n".join(paths)
+
+    sampled = compress(listing(20))
+    assert sampled.strategy == "paths" and not sampled.lossless
+    assert "other lines (12):" in sampled.body
+    shown = sampled.body.count("Permission denied")
+    assert shown >= 8
+    assert f"[{12 - shown} more not shown, {12 - shown} of them error/warning lines]" in sampled.body
+
+    whole = compress(listing(13))
+    assert whole.strategy == "paths" and whole.lossless
+    assert whole.body.count("Permission denied") == 12  # lossless means all of them
+
+
+def test_lossless_grep_regrouping_keeps_other_lines_verbatim():
+    lines = [f"src/pkg/very/long/path/module_{f}.py:{10 * k}:    return compute_{k}(x)"
+             for f in range(8) for k in range(12)]
+    note = "rg: warning: " + "skipped binary file " * 20
+    comp = compress("\n".join(lines + [note]))
+    assert comp.strategy == "matches" and comp.lossless
+    assert note in comp.body  # not clipped in the tier that claims nothing is omitted
+
+
+def test_identifiers_are_never_clipped_only_long_digests_are():
+    rows = [{"_id": f"{i:024x}", "commit": f"{i:040x}", "digest": "sha256:" + f"{i:064x}",
+             "name": f"n{i}", "tags": [], "meta": {}} for i in range(300)]
+    comp = compress(json.dumps(rows))
+    assert f"{5:024x}" in comp.body  # MongoDB ObjectId
+    assert f"{5:040x}" in comp.body  # git SHA
+    assert f"sha256:{5:064x}" not in comp.body and "hex]" in comp.body  # sha256: clipped
+    # fields that are the same empty container in every row are still reported
+    assert "tags=[]" in comp.body and "meta={}" in comp.body
